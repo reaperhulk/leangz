@@ -50,7 +50,23 @@ fn apply_base<'a>(
   basedirs
 }
 
+/// The stack size of the threads that pack and unpack.  `lgz` recurses once
+/// per object along a chain of objects that point to each other, such as the
+/// cells of a linked list, at about 256 bytes per object, so the default
+/// stacks overflow on a list of some ten thousand elements.  The size is only
+/// reserved, and the system commits the pages when they are first used.
+const STACK_SIZE: usize = 1 << 30;
+
 fn main() {
+  // The stack size of the main thread is fixed by the system (`ulimit -s`, or
+  // 1 MiB on Windows), so do all the work in a thread of our own.
+  let thread = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run).unwrap();
+  if let Err(e) = thread.join() {
+    std::panic::resume_unwind(e)
+  }
+}
+
+fn run() {
   let help = || {
     eprintln!(
       "leantar {} lean (de)compression utility\
@@ -205,15 +221,9 @@ fn main() {
       _ => break,
     }
   }
-  // Packing recurses over an .olean's objects, deeper than a worker thread's
-  // default stack allows; the main thread, which packs a single archive, has
-  // the process's.
-  let mut pool = ThreadPoolBuilder::new();
+  let mut pool = ThreadPoolBuilder::new().stack_size(STACK_SIZE);
   if let Some(jobs) = num_jobs {
     pool = pool.num_threads(jobs)
-  }
-  if do_pack_json {
-    pool = pool.stack_size(256 << 20)
   }
   pool.build_global().unwrap();
   if basedirs.is_empty() {
